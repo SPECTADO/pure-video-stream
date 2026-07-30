@@ -1,0 +1,78 @@
+{
+	admin off
+	auto_https off
+}
+
+http://portal.localhost {
+	reverse_proxy portal:3000
+}
+
+http://player.localhost {
+	reverse_proxy player:3000
+}
+
+http://api.localhost {
+	reverse_proxy api:3000
+}
+
+http://minio-console.localhost {
+	reverse_proxy minio:9001
+}
+
+# Direct browser -> MinIO presigned PUT uploads. MinIO's own request
+# signature is the auth mechanism here, not forward_auth.
+http://uploads.localhost {
+	@preflight method OPTIONS
+	handle @preflight {
+		header Access-Control-Allow-Origin "{http.request.header.origin}"
+		header Access-Control-Allow-Methods "GET, PUT, HEAD, OPTIONS"
+		header Access-Control-Allow-Headers "Content-Type, Content-MD5, x-amz-*"
+		header Access-Control-Max-Age "86400"
+		respond "" 204
+	}
+	# MinIO itself reflects Origin/Credentials/Expose-Headers on its own
+	# responses — the outer `header` directive ADDS to that instead of
+	# replacing it, producing a duplicate Access-Control-Allow-Origin value
+	# that browsers reject outright. header_down inside reverse_proxy operates
+	# directly on the same header map reverse_proxy populated from the
+	# upstream response, so its (unprefixed = set/replace) semantics actually
+	# overwrite MinIO's value instead of appending to it — do NOT pair it with
+	# a `-Field` delete line for the same field: delete apparently runs after
+	# set in this Caddy version and strips the value you just set too.
+	reverse_proxy minio:9000 {
+		header_down -Access-Control-Allow-Credentials
+		header_down Access-Control-Allow-Origin "{http.request.header.origin}"
+		header_down Access-Control-Expose-Headers "ETag"
+	}
+}
+
+# HLS delivery: segments are gated by forward_auth calling the API's
+# /internal/authorize-hls (stateless JWT check on the embed token in the
+# query string, forwarded via X-Forwarded-Uri). The hls bucket itself is
+# anonymous-read at the MinIO level (see infra/minio/mc-init.sh) because
+# Caddy's reverse_proxy does not sign requests to MinIO — forward_auth here,
+# plus minio:9000 never being published to the host, is the real boundary.
+http://cdn.localhost {
+	@hls {
+		method GET HEAD
+		path /hls/*
+	}
+	handle @hls {
+		forward_auth api:3000 {
+			uri /internal/authorize-hls
+			header_up X-Internal-Auth {$INTERNAL_FORWARD_AUTH_SECRET}
+		}
+		# Same duplicate-header issue as uploads.localhost — see the comment
+		# there. header_down's set (no `-` prefix) replaces MinIO's own
+		# Access-Control-Allow-Origin rather than appending to it.
+		reverse_proxy minio:9000 {
+			header_down -Access-Control-Allow-Credentials
+			header_down -Access-Control-Expose-Headers
+			header_down Access-Control-Allow-Origin "*"
+			header_down Cache-Control "public, max-age=2, stale-while-revalidate=10"
+		}
+	}
+	handle {
+		respond 404
+	}
+}

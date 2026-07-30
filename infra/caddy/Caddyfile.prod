@@ -1,0 +1,73 @@
+{
+	email {$ACME_EMAIL}
+}
+
+# Replace *.example.com below with your real domains before deploying.
+
+portal.example.com {
+	encode zstd gzip
+	reverse_proxy portal:3000
+}
+
+player.example.com {
+	encode zstd gzip
+	reverse_proxy player:3000
+}
+
+api.example.com {
+	encode zstd gzip
+	reverse_proxy api:3000
+}
+
+uploads.example.com {
+	@preflight method OPTIONS
+	handle @preflight {
+		header Access-Control-Allow-Origin "https://portal.example.com"
+		header Access-Control-Allow-Methods "GET, PUT, HEAD, OPTIONS"
+		header Access-Control-Allow-Headers "Content-Type, Content-MD5, x-amz-*"
+		header Access-Control-Max-Age "86400"
+		respond "" 204
+	}
+	# MinIO itself reflects Origin/Credentials/Expose-Headers on its own
+	# responses — the outer `header` directive ADDS to that instead of
+	# replacing it, producing a duplicate Access-Control-Allow-Origin value
+	# that browsers reject outright. header_down inside reverse_proxy operates
+	# directly on the same header map reverse_proxy populated from the
+	# upstream response, so its (unprefixed = set/replace) semantics actually
+	# overwrite MinIO's value instead of appending to it — do NOT pair it with
+	# a `-Field` delete line for the same field: delete apparently runs after
+	# set in this Caddy version and strips the value you just set too.
+	reverse_proxy minio:9000 {
+		header_down -Access-Control-Allow-Credentials
+		header_down Access-Control-Allow-Origin "https://portal.example.com"
+		header_down Access-Control-Expose-Headers "ETag"
+	}
+}
+
+cdn.example.com {
+	@hls {
+		method GET HEAD
+		path /hls/*
+	}
+	handle @hls {
+		forward_auth api:3000 {
+			uri /internal/authorize-hls
+			header_up X-Internal-Auth {$INTERNAL_FORWARD_AUTH_SECRET}
+		}
+		# Same duplicate-header issue as uploads.example.com — see the
+		# comment there. header_down's set (no `-` prefix) replaces MinIO's
+		# own Access-Control-Allow-Origin rather than appending to it.
+		reverse_proxy minio:9000 {
+			header_down -Access-Control-Allow-Credentials
+			header_down -Access-Control-Expose-Headers
+			header_down Access-Control-Allow-Origin "*"
+			header_down Cache-Control "public, max-age=2, stale-while-revalidate=10"
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+# minio-console is deliberately NOT exposed publicly in prod. Use an SSH
+# tunnel to the docker network if you need it.

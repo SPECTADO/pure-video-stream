@@ -1,0 +1,117 @@
+services:
+  postgres:
+    ports: ["5432:5432"]
+
+  redis:
+    ports: ["6379:6379"]
+
+  minio:
+    ports: ["9000:9000", "9001:9001"]
+
+  migrate:
+    build:
+      dockerfile: apps/api/Dockerfile.dev
+      target: dev
+
+  seed:
+    build:
+      dockerfile: apps/api/Dockerfile.dev
+      target: dev
+
+  api:
+    build:
+      dockerfile: apps/api/Dockerfile.dev
+      target: dev
+    command: ["pnpm", "run", "start:debug"]
+    environment:
+      - NODE_ENV=development
+      - CHOKIDAR_USEPOLLING=true
+    volumes:
+      - .:/workspace:cached
+      - api_node_modules:/workspace/apps/api/node_modules
+      - api_db_node_modules:/workspace/packages/db/node_modules
+      # packages/db/generated holds a platform-specific Prisma query engine
+      # binary — without this, the host's bind mount shadows the image's own
+      # (correctly linux-built) generated client with whatever the HOST
+      # platform generated it for (e.g. macOS), and the engine fails to load.
+      - api_db_generated:/workspace/packages/db/generated
+      - api_types_node_modules:/workspace/packages/types/node_modules
+      - api_root_node_modules:/workspace/node_modules
+    ports:
+      - "3001:3000"
+      - "9229:9229"
+
+  worker:
+    build:
+      dockerfile: apps/worker/Dockerfile.dev
+    command: ["pnpm", "run", "dev"]
+    volumes:
+      - .:/workspace:cached
+      - worker_node_modules:/workspace/apps/worker/node_modules
+      - worker_types_node_modules:/workspace/packages/types/node_modules
+      - worker_root_node_modules:/workspace/node_modules
+
+  portal:
+    build:
+      dockerfile: apps/portal/Dockerfile.dev
+    command: ["pnpm", "run", "dev"]
+    environment:
+      - NODE_ENV=development
+      - WATCHPACK_POLLING=true
+      - NEXT_PUBLIC_API_URL=http://api.localhost:8080
+      - NEXT_PUBLIC_UPLOADS_URL=http://uploads.localhost:8080
+    volumes:
+      - .:/workspace:cached
+      - portal_node_modules:/workspace/apps/portal/node_modules
+      - portal_next_cache:/workspace/apps/portal/.next
+      - portal_types_node_modules:/workspace/packages/types/node_modules
+      - portal_root_node_modules:/workspace/node_modules
+    ports: ["3002:3000"]
+
+  player:
+    build:
+      dockerfile: apps/player/Dockerfile.dev
+    command: ["pnpm", "run", "dev"]
+    environment:
+      - NODE_ENV=development
+      - WATCHPACK_POLLING=true
+      - NEXT_PUBLIC_API_URL=http://api.localhost:8080
+      - NEXT_PUBLIC_CDN_URL=http://cdn.localhost:8080
+    volumes:
+      - .:/workspace:cached
+      - player_node_modules:/workspace/apps/player/node_modules
+      - player_next_cache:/workspace/apps/player/.next
+      - player_types_node_modules:/workspace/packages/types/node_modules
+      - player_root_node_modules:/workspace/node_modules
+    ports: ["3003:3000"]
+
+  caddy:
+    volumes:
+      - ./infra/caddy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    # Port mapping comes from CADDY_HTTP_PORT/CADDY_HTTPS_PORT in .env (see
+    # docker-compose.yml) — not overridden here, since Compose unions
+    # `ports:` lists across -f files rather than replacing them.
+
+# Each service gets its OWN node_modules volumes (including its own copy of
+# the root and packages/types node_modules) rather than sharing one across
+# services — a shared volume gets pre-populated from whichever container's
+# image happens to start first, and every other service's differently-built
+# node_modules then conflicts with it (surfaces as Docker "symlink ... file
+# exists" errors on startup).
+volumes:
+  api_node_modules:
+  api_db_node_modules:
+  api_db_generated:
+  api_types_node_modules:
+  api_root_node_modules:
+  worker_node_modules:
+  worker_types_node_modules:
+  worker_root_node_modules:
+  portal_node_modules:
+  portal_types_node_modules:
+  portal_root_node_modules:
+  portal_next_cache:
+  player_node_modules:
+  player_types_node_modules:
+  player_root_node_modules:
+  player_next_cache:

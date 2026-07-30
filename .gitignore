@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.next/
+*.log
+.env
+.env.*
+!.env.example
+packages/db/generated/
+.turbo/
+scratch/
+.DS_Store
